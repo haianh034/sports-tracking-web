@@ -1326,7 +1326,7 @@ def _compute_dashboard_data(
 
                 # Chỉ coi bản ghi DB là đã chốt khi match_state == 'post' (nếu vẫn kẹt 'pre'/'in' từ trước khi đá thì bắt buộc cào bù lại!)
                 if db_perf and db_perf.match_state == "post" and (db_perf.player_stats or db_perf.impression_tags or db_perf.has_played is not None):
-                    has_fotmob = bool(db_perf.player_stats and '"source": "FotMob"' in db_perf.player_stats)
+                    has_fotmob = bool(db_perf.player_stats and ('"source": "FotMob"' in db_perf.player_stats or '"source": "API-Football"' in db_perf.player_stats))
                     # Tự động làm sạch dữ liệu DB bị lỗi cũ (espn_nt_ bị cắt prefix, trận cá nhân đã có tỷ số nhưng has_played=False, hoặc "Không thi đấu" không có dữ liệu đội hình)
                     db_tags_low = str(db_perf.impression_tags or "").strip().lower()
                     is_poisoned_nt = bool(ev_id and str(ev_id).startswith("espn_nt_") and not db_perf.has_played and "không đăng ký" in db_tags_low)
@@ -1894,7 +1894,7 @@ def _compute_dashboard_data(
         # Tất cả các môn khác (Bóng chuyền, Bóng rổ, Bóng chày...) đều là điểm chính thức đã chốt
         is_player_fallback = False
         if espn_sport == "soccer" and curr_rating:
-            has_fm = bool(curr_detailed_stats and curr_detailed_stats.get("source") == "FotMob")
+            has_fm = bool(curr_detailed_stats and curr_detailed_stats.get("source") in ("FotMob", "API-Football"))
             if not has_fm and is_within_month:
                 is_player_fallback = True
 

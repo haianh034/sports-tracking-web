@@ -2364,10 +2364,9 @@ def _fetch_player_match_stats_impl(player_name: str, sport_name: str, team_name:
                     if yellow > 0: tags.append("1 thẻ vàng")
                     if red > 0: tags.append("Thẻ đỏ")
 
-                    # Check FotMob for official rating and detailed Opta statistics (Key passes, Accurate passes %, Dribbles, Duels, Touches)
+                    # Check official soccer rating & detailed stats: API-Football v3 (official API key) -> FotMob fallback
                     fotmob_stats = None
                     try:
-                        from backend.core.services.fotmob_service import fetch_fotmob_detailed_stats
                         opp_t_name = ""
                         ref_team = (matched_team_name or team_name or "").lower()
                         comp_hdr0 = data.get('header', {}).get('competitions', [{}])[0]
@@ -2381,9 +2380,18 @@ def _fetch_player_match_stats_impl(player_name: str, sport_name: str, team_name:
                                     break
                         if not opp_t_name and match_name:
                             opp_t_name = re.sub(r'^(@ |vs |vs\. )', '', str(match_name)).strip()
-                        fotmob_stats = fetch_fotmob_detailed_stats(
-                            player_name, team_name=team_name, opponent_name=opp_t_name, event_date_utc=espn_ev_date
+
+                        # 1. Ưu tiên API-Football chính thức (nếu người dùng đã cấu hình API_FOOTBALL_KEY)
+                        from backend.core.services.api_football_service import fetch_api_football_detailed_stats
+                        fotmob_stats = fetch_api_football_detailed_stats(
+                            player_name, team_name=matched_team_name or team_name, opponent_name=opp_t_name, event_date_utc=espn_ev_date
                         )
+                        # 2. Fallback sang FotMob nếu chưa có key hoặc API-Football không có trận này
+                        if not fotmob_stats:
+                            from backend.core.services.fotmob_service import fetch_fotmob_detailed_stats
+                            fotmob_stats = fetch_fotmob_detailed_stats(
+                                player_name, team_name=team_name, opponent_name=opp_t_name, event_date_utc=espn_ev_date
+                            )
                     except Exception:
                         fotmob_stats = None
 
