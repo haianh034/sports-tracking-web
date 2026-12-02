@@ -99,14 +99,23 @@ def _norm_text(s: str) -> str:
     return re.sub(r'\s+', ' ', s).strip()
 
 
+_GENERIC_CLUB_TOKENS = {
+    "city", "town", "united", "real", "club", "sport", "sporting", "athletic",
+    "atletico", "albion", "rovers", "wanderers", "county", "olympic", "olympique",
+    "inter", "nacional", "union", "racing", "dynamo", "sparta", "rapid", "stade",
+}
+
 def _team_matches(expected: str, candidate: str) -> bool:
     e = _norm_text(expected)
     c = _norm_text(candidate)
     if not e or not c:
         return False
+    # Never match U21/U19/U18 youth teams when searching senior club
+    if not re.search(r'\b(u17|u18|u19|u20|u21|u23|ii)\b', e) and re.search(r'\b(u17|u18|u19|u20|u21|u23|ii)\b', c):
+        return False
     if e == c or e in c or c in e:
         return True
-    e_toks = [t for t in e.split() if len(t) >= 4]
+    e_toks = [t for t in e.split() if len(t) >= 4 and t not in _GENERIC_CLUB_TOKENS]
     c_toks = set(c.split())
     return bool(e_toks and any(t in c_toks for t in e_toks))
 
