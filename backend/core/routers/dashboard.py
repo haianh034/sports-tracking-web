@@ -1050,19 +1050,9 @@ def _compute_dashboard_data(
                             match_today.match_state = match_state
                             if match_result:
                                 match_today.match_result = match_result
-                            existing_is_official = bool(
-                                match_today.player_stats and (
-                                    '"source": "FotMob"' in match_today.player_stats
-                                    or '"source": "API-Football"' in match_today.player_stats
-                                )
-                            )
-                            new_is_official = bool(
-                                raw_stats and (
-                                    '"source": "FotMob"' in str(raw_stats)
-                                    or '"source": "API-Football"' in str(raw_stats)
-                                )
-                            )
-                            # Không bao giờ ghi đè hạ cấp điểm chính thức (FotMob/API-Football) bằng điểm ước tính
+                            existing_is_official = bool(match_today.player_stats and '"source": "FotMob"' in match_today.player_stats)
+                            new_is_official = bool(raw_stats and '"source": "FotMob"' in str(raw_stats))
+                            # Không ghi đè hạ cấp các trận cũ đã có thống kê chi tiết FotMob trong DB
                             if not existing_is_official or new_is_official:
                                 match_today.has_played = has_p
                                 match_today.performance_rating = rating
@@ -1314,12 +1304,8 @@ def _compute_dashboard_data(
                 m_tags.sort(key=_m_tag_sort_key)
                 m["tags"] = m_tags
                 m["has_played"] = False if is_no_play else h_played
-                is_fb = False
-                if espn_sport == "soccer" and m.get("rating"):
-                    _, c_details = unpack_stats(raw_stats)
-                    if not (c_details and c_details.get("source") in ("FotMob", "API-Football")):
-                        is_fb = True
-                m["is_fallback_rating"] = is_fb
+                # Dùng điểm ESPN Boxscore làm điểm chính thức (không gắn nhãn "ước tính")
+                m["is_fallback_rating"] = False
                 # CẬP NHẬT CHÍNH XÁC KẾT QUẢ VÀ TRẠNG THÁI CHO TRẬN ĐẤU HÔM NAY TRONG LỊCH ALL_MATCHES
                 if match_result:
                     m["match_result"] = match_result
@@ -1340,7 +1326,6 @@ def _compute_dashboard_data(
 
                 # Chỉ coi bản ghi DB là đã chốt khi match_state == 'post' (nếu vẫn kẹt 'pre'/'in' từ trước khi đá thì bắt buộc cào bù lại!)
                 if db_perf and db_perf.match_state == "post" and (db_perf.player_stats or db_perf.impression_tags or db_perf.has_played is not None):
-                    has_fotmob = bool(db_perf.player_stats and ('"source": "FotMob"' in db_perf.player_stats or '"source": "API-Football"' in db_perf.player_stats))
                     # Tự động làm sạch dữ liệu DB bị lỗi cũ (espn_nt_ bị cắt prefix, trận cá nhân đã có tỷ số nhưng has_played=False, hoặc "Không thi đấu" không có dữ liệu đội hình)
                     db_tags_low = str(db_perf.impression_tags or "").strip().lower()
                     is_poisoned_nt = bool(ev_id and str(ev_id).startswith("espn_nt_") and not db_perf.has_played and "không đăng ký" in db_tags_low)
@@ -1364,31 +1349,6 @@ def _compute_dashboard_data(
                         except Exception:
                             pass
 
-                    # Quy tắc lưu cứng: Trận đấu diễn ra quá 3 ngày (diff_d < -3) được giữ nguyên vĩnh viễn trong DB, KHÔNG gọi lại API.
-                    # Chỉ kiểm tra nâng cấp FotMob nếu trận bóng đá vừa diễn ra trong vòng 3 ngày (-3 <= diff_d <= 0) và chưa có điểm chính thức FotMob:
-                    if db_perf.has_played and not has_fotmob and -3 <= diff_d <= 0 and espn_sport == "soccer" and ev_id:
-                        try:
-                            fresh_stats = fetch_player_match_stats(
-                                p.name, sport_name, match_team, event_id=ev_id, match_state="post", news_titles=p_news_titles,
-                                match_date_utc=m.get("match_date_utc") or (db_perf.match_date.strftime("%Y-%m-%dT%H:%M:%SZ") if db_perf.match_date else None),
-                                match_name=m.get("match_name") or db_perf.match_name
-                            )
-                            if fresh_stats and fresh_stats.get("detailed_stats"):
-                                db_perf.performance_rating = fresh_stats.get("rating")
-                                db_perf.player_stats = fresh_stats.get("stats_text")
-                                is_potm = fresh_stats.get("detailed_stats", {}).get("is_player_of_the_match", False) or ("Cầu thủ xuất sắc nhất (MVP)" in fresh_stats.get("tags", []))
-                                cur_tags = [t.strip() for t in (db_perf.impression_tags or "").split(",") if t.strip()]
-                                if is_potm:
-                                    if "Cầu thủ xuất sắc nhất (MVP)" not in cur_tags:
-                                        cur_tags.append("Cầu thủ xuất sắc nhất (MVP)")
-                                else:
-                                    cur_tags = [t for t in cur_tags if t != "Cầu thủ xuất sắc nhất (MVP)"]
-                                db_perf.impression_tags = ",".join(cur_tags)
-                                db.commit()
-                                has_fotmob = True
-                        except Exception:
-                            pass
-
                     m["has_played"] = db_perf.has_played or False
                     m["rating"] = db_perf.performance_rating if m["has_played"] else None
                     m["player_stats"] = db_perf.player_stats if m["has_played"] else None
@@ -1402,12 +1362,8 @@ def _compute_dashboard_data(
                         m["match_state"] = db_perf.match_state
                         m["is_past"] = (db_perf.match_state == "post" or diff_d < -0.05)
                     
-                    # Chỉ gắn nhãn ước tính khi: Môn Bóng đá + Trong 3 ngày gần đây + Chưa có FotMob
-                    # Tất cả các môn khác (Bóng chuyền, Bóng rổ, Bóng chày...) và các trận quá 3 ngày đều là ĐIỂM CHÍNH THỨC ĐÃ LƯU CỨNG
-                    is_fb = False
-                    if espn_sport == "soccer" and -3 <= diff_d <= 0 and m["rating"] and not has_fotmob:
-                        is_fb = True
-                    m["is_fallback_rating"] = is_fb
+                    # Toàn bộ điểm đã lưu trong DB (gồm cả ESPN Boxscore) đều là điểm chính thức, không gắn nhãn "ước tính"
+                    m["is_fallback_rating"] = False
 
                     m_tags = [clean_comp] if clean_comp else []
                     db_tags = [t.strip() for t in (db_perf.impression_tags or "").split(",") if t.strip()]
@@ -1475,11 +1431,7 @@ def _compute_dashboard_data(
                         m["has_played"] = has_p
                         m["rating"] = p_rating
                         m["player_stats"] = p_stats
-                        
-                        is_fb = False
-                        if espn_sport == "soccer" and -3 <= diff_d <= 0 and p_rating and not has_fotmob:
-                            is_fb = True
-                        m["is_fallback_rating"] = is_fb
+                        m["is_fallback_rating"] = False
 
                         m_tags = [clean_comp] if clean_comp else []
                         for t in raw_tags_list:
@@ -1904,13 +1856,8 @@ def _compute_dashboard_data(
             curr_match_obj = next((m for m in all_matches if m.get("match_name") == curr_match_name), None)
         curr_match_news = list(curr_match_obj.get("news", [])) if curr_match_obj else []
 
-        # Cờ fallback cho thẻ cầu thủ: CHỈ áp dụng cho bóng đá trong 3 ngày qua khi chưa có FotMob.
-        # Tất cả các môn khác (Bóng chuyền, Bóng rổ, Bóng chày...) đều là điểm chính thức đã chốt
+        # Toàn bộ điểm tính từ ESPN Boxscore và các nguồn chính thức đều được chốt thẳng, không hiện nhãn "ước tính"
         is_player_fallback = False
-        if espn_sport == "soccer" and curr_rating:
-            has_fm = bool(curr_detailed_stats and curr_detailed_stats.get("source") in ("FotMob", "API-Football"))
-            if not has_fm and is_within_month:
-                is_player_fallback = True
 
         player_item = {
             "id": p.id,
