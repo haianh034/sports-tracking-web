@@ -1684,6 +1684,26 @@ def _fetch_player_upcoming_schedule_30d_impl(
         except Exception:
             continue
 
+    # Bổ sung lịch giải quốc nội (Frauen-Bundesliga, WE League, WK League...) từ Flashscore cho Bóng đá nữ
+    is_women_soccer = (
+        (sport == "soccer" or sport_name in ["Bóng đá", "soccer", None])
+        and (
+            (gender or "Men").lower() == "women"
+            or any(w in (team_name or "").lower() for w in ["(nữ)", "(women)", "(w)", "women", "frauen", "ladies"])
+        )
+    )
+    if is_women_soccer:
+        try:
+            from backend.modules.players.services.multi_sport_service import fetch_women_soccer_flashscore_schedule
+            fs_w_matches = fetch_women_soccer_flashscore_schedule(team_name, player_name=player_name or "")
+            existing_w_dates = {m.get("date_only_vn") for m in matches if m.get("date_only_vn")}
+            for fm in fs_w_matches:
+                if fm.get("date_only_vn") and fm["date_only_vn"] not in existing_w_dates:
+                    existing_w_dates.add(fm["date_only_vn"])
+                    matches.append(fm)
+        except Exception:
+            pass
+
     if not matches and (sport == "soccer" or sport_name in ["Bóng đá", "soccer", None]):
         fm_matches = fetch_fotmob_team_schedule(team_name, player_name, gender=gender)
         if fm_matches:

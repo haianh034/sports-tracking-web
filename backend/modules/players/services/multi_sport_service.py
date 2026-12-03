@@ -845,29 +845,53 @@ def _match_fs_athlete_side(player_name: str, country_name: str, side_text: str) 
     return False
 
 
-def _match_fs_club(team_name: str, club_side: str) -> bool:
+def _match_fs_club(team_name: str, club_side: str, comp_text: str = "") -> bool:
     if not team_name or not club_side:
         return False
     low_side = _strip_accents(club_side).lower().strip()
     low_t = _strip_accents(team_name).lower().strip()
+    low_comp = _strip_accents(comp_text).lower().strip()
     if low_t in ("tu do", "free agent", "unknown", "khong ro", "chua ro clb") or low_t.startswith("doi tuyen "):
         return False
-    # Reject reserve / youth / wrong-gender squads unless explicitly in team_name
-    if re.search(r"\b(2|ii|iii|u19|u20|u21|u23|w|women)\b", low_side) and not re.search(r"\b(2|ii|w|women|u19|u20|u21|u23)\b", low_t):
+
+    is_women_t = bool(re.search(r"\b(nu|w|women|frauen|ladies|femeni|femme)\b", low_t))
+    is_women_side = bool(re.search(r"\b(w|women|frauen|ladies|femeni|femme)\b", low_side) or re.search(r"\b(women|frauen|we league|wk league|wsl|nwsl|femminile|femenina|premiere ligue)\b", low_comp))
+
+    # Strictly isolate Men vs Women clubs on Flashscore
+    if is_women_t and not is_women_side:
+        return False
+    if not is_women_t and re.search(r"\b(w|women|frauen|ladies)\b", low_side):
         return False
 
-    aliases = [low_t]
-    if "ziraat" in low_t:
+    # Reject reserve / youth squads unless explicitly in team_name
+    if re.search(r"\b(2|ii|iii|u19|u20|u21|u23)\b", low_side) and not re.search(r"\b(2|ii|u19|u20|u21|u23)\b", low_t):
+        return False
+
+    # Clean team_name & transliterate common European city variants
+    clean_t = re.sub(r"\((?:nu|w|women|ladies|frauen)\)", "", low_t).strip()
+    clean_t = re.sub(r"\b(muenchen|munchen)\b", "munich", clean_t)
+    clean_t = re.sub(r"\b(koeln|koln)\b", "cologne", clean_t)
+    clean_t = re.sub(r"\b(milano)\b", "milan", clean_t)
+    clean_t = re.sub(r"\s+", " ", clean_t).strip()
+
+    clean_side = re.sub(r"\b(muenchen|munchen)\b", "munich", low_side)
+    clean_side = re.sub(r"\b(koeln|koln)\b", "cologne", clean_side)
+    clean_side = re.sub(r"\b(w|women|frauen|ladies)\b", "", clean_side).strip()
+    clean_side = re.sub(r"\s+", " ", clean_side).strip()
+
+    aliases = [clean_t]
+    if "ziraat" in clean_t:
         aliases.extend(["ziraat bankasi", "ziraat bankkart", "ziraat"])
-    elif "suntory" in low_t:
+    elif "suntory" in clean_t:
         aliases.append("suntory sunbirds")
     else:
-        core = re.sub(r"\b(fc|hc|sc|vc|bc|club|team|volleyball|handball|hockey|basketball|baseball|rugby|bankkart)\b", "", low_t).strip()
-        if len(core) >= 4:
+        core = re.sub(r"\b(fc|hc|sc|vc|bc|club|team|volleyball|handball|hockey|basketball|baseball|rugby|bankkart|women|ladies|frauen)\b", "", clean_t).strip()
+        core = re.sub(r"\s+", " ", core).strip()
+        if len(core) >= 4 and core not in aliases:
             aliases.append(core)
 
     for al in aliases:
-        if al == low_side or (len(al) >= 5 and re.search(rf"\b{re.escape(al)}\b", low_side)):
+        if al == clean_side or al == low_side or (len(al) >= 5 and (re.search(rf"\b{re.escape(al)}\b", clean_side) or re.search(rf"\b{re.escape(al)}\b", low_side))):
             return True
     return False
 
@@ -965,8 +989,8 @@ def _fetch_flashscore_matches(
             is_s1 = _match_fs_nt_side(nt_match_cfg["country"], nt_match_cfg["tier"], nt_match_cfg["gender"], row["side1"])
             is_s2 = _match_fs_nt_side(nt_match_cfg["country"], nt_match_cfg["tier"], nt_match_cfg["gender"], row["side2"])
         elif is_team_mode:
-            is_s1 = _match_fs_club(team_name, row["side1"])
-            is_s2 = _match_fs_club(team_name, row["side2"])
+            is_s1 = _match_fs_club(team_name, row["side1"], comp_text=row.get("comp", ""))
+            is_s2 = _match_fs_club(team_name, row["side2"], comp_text=row.get("comp", ""))
         else:
             is_s1 = _match_fs_athlete_side(player_name, country_name, row["side1"])
             is_s2 = _match_fs_athlete_side(player_name, country_name, row["side2"])
@@ -1026,8 +1050,9 @@ def _fetch_flashscore_matches(
                     wl = "Thắng" if our_s > opp_s else ("Thua" if opp_s > our_s else "Hòa")
                     if m_state == "post":
                         tags.append(wl)
-                        # Điểm số đánh giá hiệu suất thực tế cho Cầu lông, Bóng bàn, Quần vợt, Bóng chuyền
-                        calc_rating = calculate_set_rating(our_s, opp_s, sets_str=sets_str)
+                        # Điểm số đánh giá hiệu suất thực tế cho các môn theo set (Cầu lông, Bóng bàn, Quần vợt, Bóng chuyền)
+                        if sport_slug != "":
+                            calc_rating = calculate_set_rating(our_s, opp_s, sets_str=sets_str)
                     stats_text = f"{wl} {our_s}-{opp_s}" + (f" ({sets_str})" if sets_str else "")
         elif m_state == "post":
             match_res = "Đã kết thúc (FT)"
@@ -1075,6 +1100,22 @@ def _fetch_flashscore_matches(
 
     results.sort(key=lambda x: str(x.get("match_date_utc") or ""))
     return results
+
+
+def fetch_women_soccer_flashscore_schedule(team_name: str, player_name: str = "") -> list:
+    """
+    Lấy lịch & kết quả giải quốc nội (Frauen-Bundesliga, WE League, WK League, Serie A Femminile...)
+    cho các CLB bóng đá nữ từ Flashscore khi ESPN không phủ sóng giải quốc nội đó.
+    """
+    if not team_name or team_name in ("Tự do", "Chưa rõ CLB"):
+        return []
+    t_with_w = team_name if any(k in team_name.lower() for k in ("(nữ)", "(w)", "women", "frauen", "ladies")) else f"{team_name} (Nữ)"
+    return _fetch_flashscore_matches(
+        player_name=player_name or "",
+        team_name=t_with_w,
+        sport_slug="",
+        is_team_mode=True,
+    )
 
 
 def get_racket_or_volleyball_match_stats(event_id: str, player_name: str = "") -> dict | None:
