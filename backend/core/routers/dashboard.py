@@ -1050,11 +1050,25 @@ def _compute_dashboard_data(
                             match_today.match_state = match_state
                             if match_result:
                                 match_today.match_result = match_result
-                            match_today.has_played = has_p
-                            match_today.performance_rating = rating
-                            match_today.player_stats = raw_stats
-                            if raw_tags:
-                                match_today.impression_tags = ", ".join(raw_tags)
+                            existing_is_official = bool(
+                                match_today.player_stats and (
+                                    '"source": "FotMob"' in match_today.player_stats
+                                    or '"source": "API-Football"' in match_today.player_stats
+                                )
+                            )
+                            new_is_official = bool(
+                                raw_stats and (
+                                    '"source": "FotMob"' in str(raw_stats)
+                                    or '"source": "API-Football"' in str(raw_stats)
+                                )
+                            )
+                            # Không bao giờ ghi đè hạ cấp điểm chính thức (FotMob/API-Football) bằng điểm ước tính
+                            if not existing_is_official or new_is_official:
+                                match_today.has_played = has_p
+                                match_today.performance_rating = rating
+                                match_today.player_stats = raw_stats
+                                if raw_tags:
+                                    match_today.impression_tags = ", ".join(raw_tags)
                             if comp_name:
                                 match_today.competition = comp_name
                             if ev_id and not match_today.event_id:
@@ -1303,7 +1317,7 @@ def _compute_dashboard_data(
                 is_fb = False
                 if espn_sport == "soccer" and m.get("rating"):
                     _, c_details = unpack_stats(raw_stats)
-                    if not (c_details and c_details.get("source") == "FotMob"):
+                    if not (c_details and c_details.get("source") in ("FotMob", "API-Football")):
                         is_fb = True
                 m["is_fallback_rating"] = is_fb
                 # CẬP NHẬT CHÍNH XÁC KẾT QUẢ VÀ TRẠNG THÁI CHO TRẬN ĐẤU HÔM NAY TRONG LỊCH ALL_MATCHES
