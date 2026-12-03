@@ -891,7 +891,11 @@ def _match_fs_club(team_name: str, club_side: str, comp_text: str = "") -> bool:
             aliases.append(core)
 
     for al in aliases:
-        if al == clean_side or al == low_side or (len(al) >= 5 and (re.search(rf"\b{re.escape(al)}\b", clean_side) or re.search(rf"\b{re.escape(al)}\b", low_side))):
+        if al == clean_side or al == low_side:
+            return True
+        if len(al) >= 5 and (re.search(rf"\b{re.escape(al)}\b", clean_side) or re.search(rf"\b{re.escape(al)}\b", low_side)):
+            return True
+        if len(clean_side) >= 5 and re.search(rf"\b{re.escape(clean_side)}\b", al):
             return True
     return False
 
