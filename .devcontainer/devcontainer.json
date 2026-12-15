@@ -1,0 +1,13 @@
+{
+  "name": "Sports Tracking Web",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt",
+  "postStartCommand": "pkill -f 'uvicorn main:app' || true; nohup uvicorn main:app --host 0.0.0.0 --port 8000 </dev/null >/tmp/sports_app.log 2>&1 &",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "Sports Tracking Web",
+      "onAutoForward": "openBrowser"
+    }
+  }
+}

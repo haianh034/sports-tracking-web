@@ -1,13 +1,3 @@
----
-title: Sports Tracking Web
-emoji: ⚽
-colorFrom: blue
-colorTo: indigo
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # Sports Tracking Web
 
 Web app theo dõi lịch thi đấu, kết quả, chỉ số cá nhân và tin tức thể thao cho các vận động viên và đội tuyển.
@@ -18,13 +8,14 @@ Web app theo dõi lịch thi đấu, kết quả, chỉ số cá nhân và tin t
 uvicorn main:app --reload --port 8000
 ```
 
-Hoặc bằng Docker Compose (chạy trên cổng `8000`):
+Hoặc bằng Docker Compose:
 
 ```bash
 docker compose up --build
 ```
 
-## Triển khai trên Hugging Face Spaces (Docker)
+## Chạy từ xa qua GitHub Codespaces (WFH)
 
-- **SDK**: Docker (`app_port: 7860`)
-- **Secret bắt buộc**: `DATABASE_URL` (chuỗi kết nối PostgreSQL/Supabase) trong **Settings → Variables and secrets**.
+1. Thêm `DATABASE_URL` vào **GitHub Settings → Codespaces → Secrets** (chọn repo này).
+2. Vào repo trên GitHub → bấm **Code → Codespaces → Create codespace on main**.
+3. Server tự động khởi chạy ở cổng `8000` và mở trình duyệt web.
