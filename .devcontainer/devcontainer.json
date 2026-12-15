@@ -1,8 +1,8 @@
 {
   "name": "Sports Tracking Web",
   "image": "mcr.microsoft.com/devcontainers/python:3.11",
-  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt",
-  "postStartCommand": "pkill -f 'uvicorn main:app' || true; nohup uvicorn main:app --host 0.0.0.0 --port 8000 </dev/null >/tmp/sports_app.log 2>&1 &",
+  "postCreateCommand": "python3 -m pip install --no-cache-dir -r requirements.txt",
+  "postStartCommand": "[ -f /tmp/sports_app.pid ] && kill $(cat /tmp/sports_app.pid) 2>/dev/null || true; nohup python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 </dev/null >/tmp/sports_app.log 2>&1 & echo $! > /tmp/sports_app.pid",
   "forwardPorts": [8000],
   "portsAttributes": {
     "8000": {
