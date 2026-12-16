@@ -95,7 +95,17 @@ function formatMatchTimezones(utcDateStr, targetTz, flagStr) {
     }).format(d);
 
     const tzKey = (targetTz || '').trim();
-    const resolvedIana = IANA_TZ_MAP[tzKey] || (tzKey.includes('/') ? tzKey : 'Asia/Ho_Chi_Minh');
+    let resolvedIana = IANA_TZ_MAP[tzKey] || (tzKey.includes('/') ? tzKey : null);
+    if (!resolvedIana) {
+        const utcMatch = tzKey.match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?00)?$/i);
+        if (utcMatch) {
+            const sign = utcMatch[1] === '+' ? '-' : '+'; // Etc/GMT signs are inverted vs UTC
+            const hrs = parseInt(utcMatch[2], 10);
+            resolvedIana = hrs === 0 ? 'UTC' : `Etc/GMT${sign}${hrs}`;
+        } else {
+            resolvedIana = 'Asia/Ho_Chi_Minh';
+        }
+    }
     let tzLabel = `Giờ ${tzKey ? tzKey.split('/').pop().replace('_', ' ') : 'bản địa'}`;
     let countryFlag = flagStr || '📍';
     

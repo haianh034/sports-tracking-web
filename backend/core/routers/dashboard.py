@@ -929,11 +929,16 @@ def _compute_dashboard_data(
         # Tìm bản ghi hiệu suất tương ứng trong DB (nếu có)
         match_today = None
         if sched_today_match:
+            sched_d_vn = str(sched_today_match.get("date_only_vn") or "")
             ev_id_str = str(sched_today_match.get("event_id") or "")
-            if ev_id_str:
-                match_today = perf_by_player_event.get((p.id, ev_id_str))
-            if not match_today and sched_today_match.get("date_only_vn"):
-                match_today = perf_by_player_date.get((p.id, str(sched_today_match.get("date_only_vn"))))
+            if sched_d_vn:
+                match_today = perf_by_player_date.get((p.id, sched_d_vn))
+            if not match_today and ev_id_str:
+                cand_mt = perf_by_player_event.get((p.id, ev_id_str))
+                if cand_mt:
+                    cand_d = str(cand_mt.date_str or "")
+                    if not sched_d_vn or not cand_d or cand_d[:7] == sched_d_vn[:7]:
+                        match_today = cand_mt
         if not match_today and not sched_today_match and not called_up_nt_dts:
             match_today = today_perf_by_player.get(p.id)
 
@@ -1002,7 +1007,15 @@ def _compute_dashboard_data(
 
             # Nếu trận trong khung 48h đã kết thúc (post), cập nhật thông số và điểm số chính thức
             # Kể cả cầu thủ KHÔNG ra sân, vẫn phải cập nhật tỉ số và lưu trạng thái đã kết thúc
-            if match_state == "post" and sched_today_match.get("nt_callup_status") not in ("not_called_up", "injured_withdrawal"):
+            # Nếu DB đã chốt điểm + thông số đầy đủ (post + has_played + rating + stats) thì giữ nguyên, tránh ghi đè nhầm khi event_id trùng mùa cũ
+            has_finalized_db_perf = bool(
+                match_today
+                and match_today.match_state == "post"
+                and match_today.has_played
+                and match_today.performance_rating is not None
+                and match_today.player_stats
+            )
+            if match_state == "post" and not has_finalized_db_perf and sched_today_match.get("nt_callup_status") not in ("not_called_up", "injured_withdrawal"):
                 ev_id = sched_today_match.get("event_id")
                 try:
                     fresh_stats = fetch_player_match_stats(
