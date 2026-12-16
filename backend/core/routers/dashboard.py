@@ -406,20 +406,50 @@ def get_dashboard_data(
             if now_ts - c_ts < _DASHBOARD_CACHE_TTL:
                 return c_data
 
-        partial_data = _compute_dashboard_data(
-            db=db,
-            sport=sport,
-            country=country,
-            sport_id=sport_id,
-            country_id=country_id,
-            clean_sport=clean_sport,
-            clean_country=clean_country,
-            clean_sport_id=clean_sport_id,
-            clean_country_id=clean_country_id,
-            clean_entity_type=clean_entity_type,
-            cache_key=cache_key_partial,
-            is_full_load=False
-        )
+        try:
+            partial_data = _compute_dashboard_data(
+                db=db,
+                sport=sport,
+                country=country,
+                sport_id=sport_id,
+                country_id=country_id,
+                clean_sport=clean_sport,
+                clean_country=clean_country,
+                clean_sport_id=clean_sport_id,
+                clean_country_id=clean_country_id,
+                clean_entity_type=clean_entity_type,
+                cache_key=cache_key_partial,
+                is_full_load=False
+            )
+        except Exception as exc:
+            from sqlalchemy.exc import OperationalError
+            if not isinstance(exc, OperationalError):
+                raise
+            logger.warning(f"==> [API] Kết nối DB bị ngắt giữa chừng ({exc}), tự động kết nối lại...")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            from backend.core.db.session import SessionLocal, engine
+            engine.dispose()
+            retry_db = SessionLocal()
+            try:
+                partial_data = _compute_dashboard_data(
+                    db=retry_db,
+                    sport=sport,
+                    country=country,
+                    sport_id=sport_id,
+                    country_id=country_id,
+                    clean_sport=clean_sport,
+                    clean_country=clean_country,
+                    clean_sport_id=clean_sport_id,
+                    clean_country_id=clean_country_id,
+                    clean_entity_type=clean_entity_type,
+                    cache_key=cache_key_partial,
+                    is_full_load=False
+                )
+            finally:
+                retry_db.close()
 
         # Kích hoạt nạp ngầm Giai đoạn 2 (Toàn bộ quá khứ sâu & tương lai xa)
         if background_tasks and cache_key_full not in _DASHBOARD_CACHE:

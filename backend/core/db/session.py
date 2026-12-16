@@ -20,7 +20,13 @@ if is_sqlite:
         cursor.execute("PRAGMA temp_store=MEMORY;")
         cursor.close()
 else:
-    pg_connect_args = {}
+    pg_connect_args = {
+        "connect_timeout": 15,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    }
     try:
         import psycopg
         # Disable server-side prepared statements for Supabase PgBouncer (Transaction mode)
@@ -32,6 +38,7 @@ else:
         DATABASE_URL,
         connect_args=pg_connect_args,
         pool_pre_ping=True,
+        pool_recycle=240,
         pool_size=10,
         max_overflow=20
     )
