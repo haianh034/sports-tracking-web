@@ -3004,6 +3004,22 @@ def _fetch_player_match_stats_impl(player_name: str, sport_name: str, team_name:
 
 MATCH_RECAP_CACHE = {}
 
+def build_espn_match_url(event_id: str, sport_name: str, fallback_query: str = "") -> str:
+    """Build a valid sport-scoped ESPN match URL, or a Google Search fallback if non-ESPN/unsupported."""
+    ev_clean = str(event_id or "").strip()
+    if ev_clean.startswith("espn_nt_"):
+        ev_clean = ev_clean[len("espn_nt_"):]
+    s_low = (sport_name or "").lower()
+    if ev_clean.isdigit():
+        if "bóng đá" in s_low or "soccer" in s_low or "football" in s_low:
+            return f"https://www.espn.com/soccer/match/_/gameId/{ev_clean}"
+        if "bóng rổ" in s_low or "basketball" in s_low or "nba" in s_low:
+            return f"https://www.espn.com/nba/game/_/gameId/{ev_clean}"
+        if "bóng chày" in s_low or "baseball" in s_low or "mlb" in s_low:
+            return f"https://www.espn.com/mlb/game/_/gameId/{ev_clean}"
+    clean_q = urllib.parse.quote((fallback_query or ev_clean or "sports match").strip())
+    return f"https://www.google.com/search?q={clean_q}"
+
 def fetch_match_recap_news(event_id: str, sport_name: str, team_name: str, player_name: str, match_name: str, match_date_str: str, match_result: str = None, comp_name: str = None) -> list:
     if not match_date_str:
         return []
@@ -3013,6 +3029,8 @@ def fetch_match_recap_news(event_id: str, sport_name: str, team_name: str, playe
         return MATCH_RECAP_CACHE[cache_key]
 
     espn_sport = resolve_espn_sport_code(sport_name)
+    fallback_q = f"{player_name} {team_name} {match_name} {comp_name or ''}".strip()
+    fallback_match_url = build_espn_match_url(event_id, sport_name, fallback_q)
     articles = []
 
     # Fast path: check pre-fetched ESPN summary cache in memory without outbound network latency
@@ -3024,7 +3042,7 @@ def fetch_match_recap_news(event_id: str, sport_name: str, team_name: str, playe
                 art = data.get("article")
                 if art and art.get("headline"):
                     links_web = art.get("links", {}).get("web", {})
-                    web_url = links_web.get("href") if isinstance(links_web, dict) else f"https://www.espn.com/match?gameId={event_id}"
+                    web_url = (links_web.get("href") if isinstance(links_web, dict) else None) or fallback_match_url
                     articles.append({
                         "title": art.get("headline"),
                         "url": web_url,
@@ -3035,7 +3053,7 @@ def fetch_match_recap_news(event_id: str, sport_name: str, team_name: str, playe
                 for item in data.get("news", {}).get("articles", [])[:2]:
                     if item.get("headline"):
                         item_links = item.get("links", {}).get("web", {})
-                        item_url = item_links.get("href") if isinstance(item_links, dict) else (art.get("links", {}).get("web", {}).get("href") if art else f"https://www.espn.com/match?gameId={event_id}")
+                        item_url = (item_links.get("href") if isinstance(item_links, dict) else None) or (art.get("links", {}).get("web", {}).get("href") if art else None) or fallback_match_url
                         if not any(a["title"] == item.get("headline") for a in articles):
                             articles.append({
                                 "title": item.get("headline"),

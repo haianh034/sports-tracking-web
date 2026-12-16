@@ -53,7 +53,7 @@ from backend.core.db.models import Player, Sport, Nationality, Club, MatchPerfor
 from backend.core.config import EN_TO_VI_MAP
 from backend.modules.players.services.espn_service import (
     fetch_player_upcoming_schedule_30d, fetch_player_career_schedule, fetch_real_schedule,
-    fetch_player_match_stats, fetch_match_recap_news, fetch_espn_summary,
+    fetch_player_match_stats, fetch_match_recap_news, fetch_espn_summary, build_espn_match_url,
     MATCH_STATS_CACHE, get_player_official_injury, is_player_retired
 )
 from backend.modules.players.services.sports_service import (
@@ -785,13 +785,18 @@ def _compute_dashboard_data(
         # Merge valid archived past DB matches (retains sliding-window Flashscore/older WTT matches permanently)
         archived_perfs = db_past_perfs_by_player.get(p.id, [])
         if archived_perfs and not is_player_retired(p.name, team_name):
-            seen_ev_ids = {str(m.get("event_id")) for m in all_matches_raw if m.get("event_id")}
+            seen_ev_ym = set()
+            for m in all_matches_raw:
+                m_ev = str(m.get("event_id") or "")
+                m_dvn = str(m.get("date_only_vn") or "")
+                if m_ev:
+                    seen_ev_ym.add((m_ev, m_dvn[:7]))
             seen_date_names = {(str(m.get("date_only_vn") or ""), str(m.get("match_name") or "")) for m in all_matches_raw}
             for ap in archived_perfs:
                 ap_ev = str(ap.event_id or "")
                 ap_dvn = str(ap.date_str or "")
                 ap_name = str(ap.match_name or "")
-                if (ap_ev and ap_ev in seen_ev_ids) or ((ap_dvn, ap_name) in seen_date_names):
+                if (ap_ev and (ap_ev, ap_dvn[:7]) in seen_ev_ym) or ((ap_dvn, ap_name) in seen_date_names):
                     continue
                 if not ap.match_date:
                     continue
@@ -801,7 +806,7 @@ def _compute_dashboard_data(
                 dt_vn_ap = ap.match_date + datetime.timedelta(hours=7)
                 diff_ap = (ap.match_date - now_utc).total_seconds() / 86400.0
                 if ap_ev:
-                    seen_ev_ids.add(ap_ev)
+                    seen_ev_ym.add((ap_ev, ap_dvn[:7]))
                 seen_date_names.add((ap_dvn, ap_name))
                 all_matches_raw.append({
                     "match_name": ap_name,
@@ -1291,7 +1296,8 @@ def _compute_dashboard_data(
                 m_ev_id = str(m.get("event_id") or "")
                 sched_ev_id = str(sched_today_match.get("event_id") or "") if sched_today_match else ""
                 sched_dvn = sched_today_match.get("date_only_vn") if sched_today_match else ""
-                if (m_ev_id and sched_ev_id and m_ev_id == sched_ev_id) or (m_date_vn and sched_dvn and m_date_vn == sched_dvn):
+                same_ym = (not m_date_vn or not sched_dvn or m_date_vn[:7] == sched_dvn[:7])
+                if (m_ev_id and sched_ev_id and m_ev_id == sched_ev_id and same_ym) or (m_date_vn and sched_dvn and m_date_vn == sched_dvn):
                     is_matching_today_perf = True
 
             if is_matching_today_perf:
@@ -1348,7 +1354,11 @@ def _compute_dashboard_data(
                 match_team = m.get("player_team") or team_name
                 db_perf = None
                 if ev_id:
-                    db_perf = perf_by_player_event.get((p.id, str(ev_id)))
+                    cand_by_ev = perf_by_player_event.get((p.id, str(ev_id)))
+                    if cand_by_ev:
+                        cand_d = str(cand_by_ev.date_str or "")
+                        if not m_date_vn or not cand_d or cand_d[:7] == str(m_date_vn)[:7]:
+                            db_perf = cand_by_ev
                 if not db_perf and m_date_vn:
                     cand_perf = perf_by_player_date.get((p.id, str(m_date_vn)))
                     if cand_perf and (not cand_perf.event_id or not ev_id or str(cand_perf.event_id) == str(ev_id) or str(cand_perf.match_name or "") == str(m.get("match_name") or "")):
@@ -1568,11 +1578,10 @@ def _compute_dashboard_data(
             # 1. Trận đấu diễn ra quá 30 ngày (diff_d < -30): chuyển về đúng 1 báo tóm tắt trận đấu
             if diff_d < -30:
                 ev_id = m.get("event_id")
-                if ev_id and not str(ev_id).startswith("non_espn_"):
-                    ev_link = f"https://www.espn.com/match?gameId={ev_id}"
-                else:
-                    clean_q = urllib.parse.quote(f"{p.name} {team_name} {m.get('match_name', '')} {clean_comp}".strip())
-                    ev_link = f"https://www.google.com/search?q={clean_q}"
+                ev_link = build_espn_match_url(
+                    str(ev_id or ""), sport_name,
+                    f"{p.name} {team_name} {m.get('match_name', '')} {clean_comp}"
+                )
                 res_part = f" - {m.get('match_result')}" if m.get("match_result") else ""
                 comp_part = f" [{clean_comp}]" if clean_comp else ""
                 m_news = [{
@@ -1596,11 +1605,10 @@ def _compute_dashboard_data(
             elif is_m_past and -30.0 <= diff_d < -7.0:
                 if len(m_news) == 0:
                     ev_id = m.get("event_id")
-                    if ev_id and not str(ev_id).startswith("non_espn_"):
-                        ev_link = f"https://www.espn.com/match?gameId={ev_id}"
-                    else:
-                        clean_q = urllib.parse.quote(f"{p.name} {team_name} {m.get('match_name', '')} {clean_comp}".strip())
-                        ev_link = f"https://www.google.com/search?q={clean_q}"
+                    ev_link = build_espn_match_url(
+                        str(ev_id or ""), sport_name,
+                        f"{p.name} {team_name} {m.get('match_name', '')} {clean_comp}"
+                    )
                     res_part = f" - {m.get('match_result')}" if m.get("match_result") else ""
                     comp_part = f" [{clean_comp}]" if clean_comp else ""
                     m_news = [{
@@ -1882,9 +1890,35 @@ def _compute_dashboard_data(
 
         # Lấy chính xác bài báo của trận đấu hiện tại (theo đúng khung D-1 đến D+1 hoặc 1 bài tóm tắt nếu >30 ngày)
         curr_match_obj = next((m for m in all_matches if m.get("match_name") == curr_match_name and m.get("match_date_utc") == curr_match_date_utc), None)
-        if not curr_match_obj:
-            curr_match_obj = next((m for m in all_matches if m.get("match_name") == curr_match_name), None)
-        curr_match_news = list(curr_match_obj.get("news", [])) if curr_match_obj else []
+        if not curr_match_obj and curr_match_date_utc:
+            try:
+                _curr_dvn = (datetime.datetime.strptime(str(curr_match_date_utc)[:19], "%Y-%m-%dT%H:%M:%S") + datetime.timedelta(hours=7)).strftime("%Y-%m-%d")
+                curr_match_obj = next((m for m in all_matches if m.get("match_name") == curr_match_name and m.get("date_only_vn") == _curr_dvn), None)
+            except Exception:
+                pass
+        if curr_match_obj:
+            curr_match_news = list(curr_match_obj.get("news", []))
+        elif curr_match_date_utc:
+            # Fallback an toàn: lọc trực tiếp từ all_player_news theo đúng khung D-1..D+1 thay vì lấy nhầm trận cũ cùng tên đối thủ
+            try:
+                _curr_d_dt = (datetime.datetime.strptime(str(curr_match_date_utc)[:19], "%Y-%m-%dT%H:%M:%S") + datetime.timedelta(hours=7)).date()
+                _w_start = datetime.datetime.combine(_curr_d_dt - datetime.timedelta(days=1), datetime.time.min) - datetime.timedelta(hours=7)
+                _w_end = datetime.datetime.combine(_curr_d_dt + datetime.timedelta(days=1), datetime.time.max) - datetime.timedelta(hours=7)
+                curr_match_news = [
+                    {
+                        "title": n.title,
+                        "url": resolve_news_url(n.source_url),
+                        "news_type": n.news_type,
+                        "region": n.region or "US",
+                        "published_at": n.published_at_iso
+                    }
+                    for n in all_player_news
+                    if n.published_at and _w_start <= n.published_at <= _w_end
+                ]
+            except Exception:
+                curr_match_news = []
+        else:
+            curr_match_news = []
 
         # Toàn bộ điểm tính từ ESPN Boxscore và các nguồn chính thức đều được chốt thẳng, không hiện nhãn "ước tính"
         is_player_fallback = False
