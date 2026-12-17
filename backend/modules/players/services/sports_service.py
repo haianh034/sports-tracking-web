@@ -209,6 +209,9 @@ def get_tournament_tag(team_name: str, sport_name: str, match_name: str = "", co
         return "CAF Champions League"
 
     # UEFA Continental Cups
+    is_women_ctx = any(w in (team_name or "").lower() for w in ["(nữ)", "(women)", "(w)", "women", "frauen"]) or "women" in c_lower or "wchampions" in c_lower
+    if any(k in c_lower for k in ["uefa women's champions", "uefa champions league women", "uefa.wchampions", "uwcl"]) or (is_women_ctx and any(k in c_lower for k in ["uefa champions league", "uefa.champions", "uefa cl"])):
+        return "UEFA Women's Champions League"
     if any(k in c_lower for k in ["uefa champions league", "uefa.champions", "uefa cl"]):
         return "UEFA Champions League"
     if any(k in c_lower for k in ["uefa europa league", "uefa.europa", "uefa el"]):

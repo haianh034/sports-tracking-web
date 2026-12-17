@@ -784,6 +784,11 @@ def _compute_dashboard_data(
         all_matches_raw = list(sched_map.get(p.id, []))
         # Merge valid archived past DB matches (retains sliding-window Flashscore/older WTT matches permanently)
         archived_perfs = db_past_perfs_by_player.get(p.id, [])
+        def _norm_opp_key(m_name: str) -> str:
+            s = re.sub(r'^(@\s*|vs\.?\s*)', '', str(m_name or ''), flags=re.I).strip().lower()
+            s = re.sub(r'\s*(?:\(nữ\)|\(women\)|\(w\)|women|w)$', '', s, flags=re.I).strip()
+            return s
+
         if archived_perfs and not is_player_retired(p.name, team_name):
             seen_ev_ym = set()
             for m in all_matches_raw:
@@ -791,23 +796,27 @@ def _compute_dashboard_data(
                 m_dvn = str(m.get("date_only_vn") or "")
                 if m_ev:
                     seen_ev_ym.add((m_ev, m_dvn[:7]))
-            seen_date_names = {(str(m.get("date_only_vn") or ""), str(m.get("match_name") or "")) for m in all_matches_raw}
+            seen_date_names = {(str(m.get("date_only_vn") or ""), _norm_opp_key(m.get("match_name"))) for m in all_matches_raw}
             for ap in archived_perfs:
                 ap_ev = str(ap.event_id or "")
                 ap_dvn = str(ap.date_str or "")
                 ap_name = str(ap.match_name or "")
-                if (ap_ev and (ap_ev, ap_dvn[:7]) in seen_ev_ym) or ((ap_dvn, ap_name) in seen_date_names):
+                ap_opp_key = _norm_opp_key(ap_name)
+                if (ap_ev and (ap_ev, ap_dvn[:7]) in seen_ev_ym) or ((ap_dvn, ap_opp_key) in seen_date_names):
                     continue
                 if not ap.match_date:
                     continue
-                # Guard against stale legacy NT placeholders without real event IDs
-                if not ap_ev.startswith(("wtt_", "fs_", "fm_", "espn_", "milb_", "ijf_", "fie_")) and not ap_ev.isdigit():
+                # Guard against stale legacy NT placeholders without real event IDs,
+                # while keeping genuine club cup matches that have a real score (e.g. Carabao Cup / Copa del Rey)
+                is_valid_ev = ap_ev.startswith(("wtt_", "fs_", "fm_", "espn_", "milb_", "ijf_", "fie_")) or ap_ev.isdigit()
+                is_valid_club_result = bool(not ap_ev and ap.match_result and "-" in str(ap.match_result) and "đtqg" not in str(ap.competition or "").lower())
+                if not is_valid_ev and not is_valid_club_result:
                     continue
                 dt_vn_ap = ap.match_date + datetime.timedelta(hours=7)
                 diff_ap = (ap.match_date - now_utc).total_seconds() / 86400.0
                 if ap_ev:
                     seen_ev_ym.add((ap_ev, ap_dvn[:7]))
-                seen_date_names.add((ap_dvn, ap_name))
+                seen_date_names.add((ap_dvn, ap_opp_key))
                 all_matches_raw.append({
                     "match_name": ap_name,
                     "raw_match_name": f"{p.name} {ap_name}",
@@ -1013,7 +1022,6 @@ def _compute_dashboard_data(
                 and match_today.match_state == "post"
                 and match_today.has_played
                 and match_today.performance_rating is not None
-                and match_today.player_stats
             )
             if match_state == "post" and not has_finalized_db_perf and sched_today_match.get("nt_callup_status") not in ("not_called_up", "injured_withdrawal"):
                 ev_id = sched_today_match.get("event_id")
@@ -2008,6 +2016,8 @@ def _compute_dashboard_data(
                         except Exception:
                             pass
                     if other_cand_m.get("event_id") and other_cand_m.get("event_id") == sched_today_match.get("event_id"):
+                        continue
+                    if other_dvn and other_dvn == sched_today_match.get("date_only_vn") and _norm_opp_key(other_cand_m.get("match_name")) == _norm_opp_key(sched_today_match.get("match_name")):
                         continue
                     
                     other_ev_id = str(other_cand_m.get("event_id") or "")
