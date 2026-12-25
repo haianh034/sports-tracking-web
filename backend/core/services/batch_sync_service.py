@@ -319,12 +319,36 @@ def auto_detect_player_transfers(db: Session, players: list, force: bool = False
                             p.api_team_id = espn_tid
                         if espn_pid and (not p.api_player_id or str(p.api_player_id).startswith(("wiki_", "local_"))):
                             p.api_player_id = espn_pid
+                        # Dọn các bản ghi "Không đăng ký thi đấu" (has_played=False) trong 14 ngày gần đây của CLB cũ
+                        # để lịch và thông số của CLB mới được nạp sạch ngay lập tức
+                        try:
+                            import datetime
+                            from backend.core.db.models import MatchPerformance
+                            cutoff_clean = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=14)
+                            old_dnp_rows = db.query(MatchPerformance).filter(
+                                MatchPerformance.player_id == p.id,
+                                MatchPerformance.has_played == False,
+                                MatchPerformance.match_date >= cutoff_clean,
+                            ).all()
+                            for row in old_dnp_rows:
+                                if curr_team and row.match_result and is_same_club_alias(curr_team, row.match_result):
+                                    db.delete(row)
+                                elif not row.match_result or "không đăng ký" in str(row.impression_tags or "").lower():
+                                    db.delete(row)
+                        except Exception:
+                            pass
                         db.commit()
             except Exception:
                 try:
                     db.rollback()
                 except Exception:
                     pass
+    if results and not dry_run:
+        try:
+            from backend.core.routers.dashboard import invalidate_dashboard_cache
+            invalidate_dashboard_cache()
+        except Exception:
+            pass
     return results
 
 _SYNC_LOCK = threading.Lock()
