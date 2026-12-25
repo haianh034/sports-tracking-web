@@ -1568,12 +1568,26 @@ def _fetch_player_upcoming_schedule_30d_impl(
                         f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/teams/{team_id}/schedule?season=2025",
                     ])
 
+    _espn_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+    }
     seen_match_keys = set()
     for u in urls:
         try:
-            req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode())
+            data = None
+            for _attempt in range(2):
+                try:
+                    req = urllib.request.Request(u, headers=_espn_headers)
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        data = json.loads(resp.read().decode())
+                    break
+                except Exception:
+                    if _attempt == 0:
+                        time.sleep(0.3)
+            if not data:
+                continue
             events = data.get("events", [])
             if not events and data.get("team", {}).get("nextEvent"):
                 events = data.get("team").get("nextEvent")
@@ -1726,8 +1740,11 @@ def _fetch_player_upcoming_schedule_30d_impl(
         all_final_matches.append(m)
 
     all_final_matches.sort(key=lambda x: x["match_date_utc"])
-    SCHEDULE_30D_CACHE[cache_key] = (now_ts, all_final_matches)
-    _save_team_sched_cache()
+    if all_final_matches:
+        SCHEDULE_30D_CACHE[cache_key] = (now_ts, all_final_matches)
+        _save_team_sched_cache()
+    else:
+        SCHEDULE_30D_CACHE.pop(cache_key, None)
     return all_final_matches
 
 INJURY_KEYWORDS = [
