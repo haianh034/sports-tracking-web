@@ -119,66 +119,213 @@ from backend.core.services.live_score_service import get_live_scores_map, find_m
 import threading
 
 def is_same_club_alias(team_a: str, team_b: str) -> bool:
-    if not team_a or not team_b: return False
-    a = team_a.lower().strip()
-    b = team_b.lower().strip()
+    if not team_a or not team_b:
+        return False
+    import unicodedata, re
+    def _clean(t: str) -> str:
+        s = unicodedata.normalize("NFKD", t)
+        s = "".join(c for c in s if not unicodedata.combining(c)).lower().strip()
+        s = re.sub(r'\s*\((?:nu|women|w)\)\s*$', '', s).strip()
+        s = re.sub(r'[^a-z0-9\s]', ' ', s)
+        s = re.sub(r'\s+', ' ', s).strip()
+        return s
+
+    a = _clean(team_a)
+    b = _clean(team_b)
+    if not a or not b:
+        return False
     if a == b or a in b or b in a:
         return True
     COMMON_ALIASES = [
         {"lafc", "los angeles fc"},
-        {"bayern munich", "bayern münchen", "fc bayern münchen"},
-        {"atletico madrid", "atlético madrid", "atletico de madrid"},
-        {"psg", "paris saint-germain", "paris saint germain"},
+        {"la clippers", "los angeles clippers"},
+        {"la lakers", "los angeles lakers"},
+        {"bayern munich", "bayern munchen", "fc bayern munchen", "fc bayern munich"},
+        {"atletico madrid", "atletico de madrid", "club atletico de madrid"},
+        {"psg", "paris saint germain"},
         {"man united", "manchester united", "man utd"},
         {"man city", "manchester city"},
         {"spurs", "tottenham", "tottenham hotspur"},
-        {"wolves", "wolverhampton", "wolverhampton wanderers"}
+        {"wolves", "wolverhampton", "wolverhampton wanderers"},
+        {"brighton", "brighton hove albion", "brighton and hove albion"},
+        {"inter", "inter milan", "internazionale", "fc internazionale milano"},
+        {"mainz", "mainz 05", "1 fsv mainz 05", "fsv mainz 05"},
+        {"stuttgart", "vfb stuttgart"},
+        {"freiburg", "sc freiburg"},
+        {"frankfurt", "eintracht frankfurt"},
+        {"gladbach", "monchengladbach", "borussia monchengladbach"},
+        {"st pauli", "fc st pauli"},
+        {"feyenoord", "feyenoord rotterdam"},
+        {"psv", "psv eindhoven"},
+        {"az", "az alkmaar"},
+        {"ajax", "afc ajax"},
+        {"besiktas", "besiktas jk"},
     ]
     for grp in COMMON_ALIASES:
         if a in grp and b in grp:
             return True
     return False
 
-def auto_detect_player_transfers(db: Session, players: list):
+_TRANSFER_CHECK_LAST_RUN = 0.0
+_TRANSFER_CHECK_INTERVAL = 6 * 3600  # Kiểm tra chuyển nhượng qua ESPN mỗi 6 tiếng 1 lần
+
+def _espn_lookup_player_club(player_name: str, sport_name: str, gender: str = "Men") -> tuple:
     """
-    Tự động phát hiện khi cầu thủ chuyển nhượng sang CLB mới trong tương lai
-    (ví dụ Son Heung-min rời LAFC sang CLB khác vào mùa hè tới).
-    Hệ thống xác minh chặt chẽ tên cầu thủ và tránh ghi đè nhầm sang đội trẻ/đội dự bị.
+    Tra cứu CLB hiện tại của VĐV qua ESPN Public Search API (hỗ trợ Bóng đá, Bóng rổ NBA/WNBA, Bóng chày MLB).
+    Trả về (clean_team_name, espn_team_id, espn_player_id) hoặc (None, None, None).
     """
-    import re
-    from backend.core.services.fotmob_service import get_fotmob_player, _is_fotmob_name_match
-    from backend.core.db.models import Club
-    _youth_rx = re.compile(r'\b(II|III|U17|U18|U19|U20|U21|U23|B|Reserves|Youth|Castilla|Atlético B)\b', re.IGNORECASE)
-    for p in players:
-        if p.sport_name != "Bóng đá":
+    import re, unicodedata, urllib.parse, urllib.request, json
+
+    s_low = (sport_name or "").lower()
+    if "bóng đá" in s_low or "soccer" in s_low:
+        target_sport = "soccer"
+    elif "bóng rổ" in s_low or "basketball" in s_low:
+        target_sport = "basketball"
+    elif "bóng chày" in s_low or "baseball" in s_low:
+        target_sport = "baseball"
+    else:
+        return None, None, None
+
+    def _norm_tokens(s: str) -> set:
+        s = unicodedata.normalize("NFKD", str(s or ""))
+        s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+        s = re.sub(r'[^a-z0-9\s]', ' ', s)
+        return {t for t in s.split() if len(t) > 1}
+
+    p_tokens = _norm_tokens(player_name)
+    if len(p_tokens) < 2:
+        return None, None, None
+
+    is_women = (gender or "Men").lower() == "women"
+    url = f"https://site.web.api.espn.com/apis/common/v3/search?query={urllib.parse.quote(player_name)}&limit=5&type=player"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status != 200:
+                return None, None, None
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None, None, None
+
+    NATIONAL_TEAM_NAMES = {
+        "japan", "south korea", "korea republic", "china", "vietnam", "thailand",
+        "australia", "usa", "united states", "england", "france", "germany",
+        "spain", "italy", "brazil", "argentina", "netherlands", "portugal",
+        "belgium", "croatia", "mexico", "canada", "colombia", "uruguay", "switzerland"
+    }
+
+    for item in data.get("items", []):
+        if (item.get("sport") or "").lower() != target_sport:
             continue
-        try:
-            curr_team = (p.club.name if p.club else "").strip()
-            p_info = get_fotmob_player(p.name, curr_team)
-            if p_info and p_info.get("teamName"):
-                if not _is_fotmob_name_match(p.name, p_info.get("name", "")):
-                    continue
-                new_team = p_info["teamName"].strip()
+        espn_name = item.get("displayName") or ""
+        if _norm_tokens(espn_name) != p_tokens:
+            continue
+
+        league = (item.get("league") or "").lower()
+        # Chỉ nhận giải chuyên nghiệp chính thức (bỏ qua NCAA/G-League/Minor League/ĐTQG)
+        if target_sport == "basketball" and league not in ("nba", "wnba"):
+            continue
+        if target_sport == "baseball" and league != "mlb":
+            continue
+        if target_sport == "soccer":
+            if any(k in league for k in ("fifa.", "afc.", "uefa.nations", "olympic", "friendly", "concacaf.gold", "conmebol.america")):
+                continue
+
+        # Cách ly giới tính nghiêm ngặt
+        is_item_women = any(w in league for w in (".w.", "wchampions", "nwsl", "wnba", "women"))
+        if is_women and not is_item_women:
+            continue
+        if not is_women and is_item_women:
+            continue
+
+        rels = item.get("teamRelationships") or []
+        if not rels:
+            continue
+        rel = rels[0]
+        raw_team = (rel.get("displayName") or (rel.get("core") or {}).get("displayName") or "").strip()
+        # ESPN soccer trả về dạng "Crystal Palace (English Premier League)" -> bỏ phần ngoặc tên giải
+        clean_team = re.sub(r'\s*\([^)]*\)\s*$', '', raw_team).strip()
+        if not clean_team or clean_team.lower() in ("free agent", "unattached", "retired", "tự do"):
+            continue
+        if clean_team.lower() in NATIONAL_TEAM_NAMES:
+            continue
+
+        espn_team_id = str((rel.get("core") or {}).get("id") or "").strip() or None
+        espn_player_id = str(item.get("id") or "").strip() or None
+        return clean_team, espn_team_id, espn_player_id
+
+    return None, None, None
+
+def auto_detect_player_transfers(db: Session, players: list, force: bool = False, dry_run: bool = False) -> list:
+    """
+    Tự động phát hiện chuyển nhượng CLB mới cho VĐV ở cả 3 môn: Bóng đá, Bóng rổ (NBA/WNBA), Bóng chày (MLB)
+    thông qua ESPN Public Search API. Xác minh chặt chẽ tên, môn, giới tính và chặn ghi đè sang đội trẻ/ĐTQG.
+    """
+    global _TRANSFER_CHECK_LAST_RUN
+    import time
+    now_ts = time.time()
+    if not force and (now_ts - _TRANSFER_CHECK_LAST_RUN) < _TRANSFER_CHECK_INTERVAL:
+        return []
+    if not dry_run:
+        _TRANSFER_CHECK_LAST_RUN = now_ts
+
+    import re
+    from backend.core.db.models import Club
+    _youth_rx = re.compile(r'\b(II|III|U17|U18|U19|U20|U21|U23|B|Reserves|Youth|Castilla|Atlético B|Jong|G League)\b', re.IGNORECASE)
+
+    eligible = [p for p in players if p.sport_name in ("Bóng đá", "Bóng rổ", "Bóng chày")]
+    if not eligible:
+        return []
+
+    def _check_one(p):
+        p_gender = getattr(p, "gender", "Men") or "Men"
+        return p, _espn_lookup_player_club(p.name, p.sport_name, p_gender)
+
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        for p, (new_team, espn_tid, espn_pid) in ex.map(_check_one, eligible):
+            if not new_team:
+                continue
+            try:
+                curr_team = (p.club.name if p.club else "").strip()
                 p_gender = getattr(p, "gender", "Men") or "Men"
-                if p_gender.lower() == "women" and new_team and not any(w in new_team.lower() for w in ["(nữ)", "(women)", "(w)", "women", "frauen", "ladies"]):
+                if p_gender.lower() == "women" and not any(w in new_team.lower() for w in ["(nữ)", "(women)", "(w)", "women", "frauen", "ladies"]):
                     new_team = f"{new_team} (Nữ)"
-                # Không bao giờ tự động hạ cấp CLB đội 1 hiện tại sang đội dự bị / đội II / U21
+                # Không bao giờ tự động hạ cấp CLB đội 1 hiện tại sang đội dự bị / đội II / U21 / Jong
                 if curr_team and curr_team not in ["Tự do", "Chưa rõ CLB"] and not _youth_rx.search(curr_team) and _youth_rx.search(new_team):
                     continue
-                if new_team and curr_team and not is_same_club_alias(curr_team, new_team):
-                    new_club = db.query(Club).filter(
-                        Club.name.ilike(new_team),
-                        Club.sport_id == p.sport_id,
-                        Club.gender == p_gender,
-                    ).first()
-                    if not new_club:
-                        new_club = Club(name=new_team, sport_id=p.sport_id, country_id=p.country_id, gender=p_gender)
-                        db.add(new_club)
-                        db.flush()
-                    p.club_id = new_club.id
-                    db.commit()
-        except Exception:
-            pass
+                if curr_team and not is_same_club_alias(curr_team, new_team):
+                    results.append((p.id, p.name, p.sport_name, curr_team, new_team, espn_tid, espn_pid))
+                    if not dry_run:
+                        new_club = db.query(Club).filter(
+                            Club.name.ilike(new_team),
+                            Club.sport_id == p.sport_id,
+                            Club.gender == p_gender,
+                        ).first()
+                        if not new_club:
+                            new_club = Club(
+                                name=new_team,
+                                sport_id=p.sport_id,
+                                country_id=p.country_id,
+                                gender=p_gender,
+                                api_team_id=espn_tid,
+                            )
+                            db.add(new_club)
+                            db.flush()
+                        elif espn_tid and not new_club.api_team_id:
+                            new_club.api_team_id = espn_tid
+                        p.club_id = new_club.id
+                        if espn_tid:
+                            p.api_team_id = espn_tid
+                        if espn_pid and (not p.api_player_id or str(p.api_player_id).startswith(("wiki_", "local_"))):
+                            p.api_player_id = espn_pid
+                        db.commit()
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+    return results
 
 _SYNC_LOCK = threading.Lock()
 
