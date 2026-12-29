@@ -1448,6 +1448,13 @@ def _fetch_player_upcoming_schedule_30d_impl(
         except Exception:
             return []
 
+    # Lấy sẵn danh sách đã cache từ Giai đoạn 1 (nếu có) để Giai đoạn 2 KHÔNG BAO GIỜ làm mất trận đã nạp
+    _prev_cached_list = []
+    for _k_prev in (cache_key, legacy_key):
+        if _k_prev in SCHEDULE_30D_CACHE and SCHEDULE_30D_CACHE[_k_prev][1]:
+            _prev_cached_list = list(SCHEDULE_30D_CACHE[_k_prev][1])
+            break
+
     if espn_code in ESPN_INDIVIDUAL_SPORT_LEAGUES:
         days_b = 120 if include_deep_history else 14
         indiv_list = fetch_espn_individual_upcoming_30d(player_name or team_name, sport_name, espn_code, days_back=days_b, days_fwd=30)
@@ -1459,23 +1466,40 @@ def _fetch_player_upcoming_schedule_30d_impl(
                 if sig not in seen_sig:
                     seen_sig.add(sig)
                     indiv_list.append(fm)
-            indiv_list.sort(key=lambda x: str(x.get("match_date_utc") or ""))
-        SCHEDULE_30D_CACHE[cache_key] = (now_ts, indiv_list)
-        _save_team_sched_cache()
+        if _prev_cached_list:
+            seen_sig = {(m.get("date_only_vn"), (m.get("match_name") or "").lower()) for m in indiv_list}
+            for pm in _prev_cached_list:
+                sig = (pm.get("date_only_vn"), (pm.get("match_name") or "").lower())
+                if sig not in seen_sig:
+                    seen_sig.add(sig)
+                    indiv_list.append(pm)
+        indiv_list.sort(key=lambda x: str(x.get("match_date_utc") or ""))
+        if indiv_list:
+            SCHEDULE_30D_CACHE[cache_key] = (now_ts, indiv_list)
+            _save_team_sched_cache()
         return indiv_list
 
     # Universal non-ESPN / Flashscore / WTT multi-sport resolution (works for ALL 27 Flashscore sports & Table Tennis)
     if not espn_code:
         if fs_slug is not None or any(k in str(sport_name or "").lower() for k in ["bóng bàn", "bong ban", "table tennis", "cầu lông", "cau long", "badminton", "bóng chuyền", "bong chuyen", "volleyball"]):
             rv_list = _try_universal_flashscore()
-            if include_deep_history:
+            if _prev_cached_list:
+                seen_sig = {(m.get("date_only_vn"), (m.get("match_name") or "").lower()) for m in rv_list}
+                for pm in _prev_cached_list:
+                    sig = (pm.get("date_only_vn"), (pm.get("match_name") or "").lower())
+                    if sig not in seen_sig:
+                        seen_sig.add(sig)
+                        rv_list.append(pm)
+                rv_list.sort(key=lambda x: str(x.get("match_date_utc") or ""))
+            if include_deep_history and rv_list:
                 _DEEP_NON_ESPN_FETCHED.add(cache_key)
-            SCHEDULE_30D_CACHE[cache_key] = (now_ts, rv_list)
-            _save_team_sched_cache()
+            if rv_list:
+                SCHEDULE_30D_CACHE[cache_key] = (now_ts, rv_list)
+                _save_team_sched_cache()
             return rv_list
 
-        SCHEDULE_30D_CACHE[cache_key] = (now_ts, [])
-        _save_team_sched_cache()
+        if _prev_cached_list:
+            return _prev_cached_list
         return []
     else:
         team_info = None
@@ -1497,8 +1521,8 @@ def _fetch_player_upcoming_schedule_30d_impl(
                 SCHEDULE_30D_CACHE[cache_key] = (now_ts, rv_list)
                 _save_team_sched_cache()
                 return rv_list
-        SCHEDULE_30D_CACHE[cache_key] = (now_ts, [])
-        _save_team_sched_cache()
+        if _prev_cached_list:
+            return _prev_cached_list
         return []
 
     # 1. Tách và giữ lại các trận lịch sử bất biến (> 14 ngày trước hoặc thuộc các năm cũ)
@@ -1738,6 +1762,31 @@ def _fetch_player_upcoming_schedule_30d_impl(
         if ev: seen_match_ids.add(ev)
         seen_match_dates.add(dn)
         all_final_matches.append(m)
+
+    # Bảo vệ chống mất trận Giai đoạn 1 khi Giai đoạn 2 bị ESPN 403/timeout ở URL mùa hiện tại:
+    # Nếu dữ liệu mới cào không có trận gần đây/sắp tới (diff_days >= -14) trong khi cache trước đó có, giữ nguyên lại!
+    if _prev_cached_list:
+        has_fresh_recent = any((m.get("diff_days") is not None and m["diff_days"] >= -14) for m in matches)
+        if not has_fresh_recent:
+            for pm in _prev_cached_list:
+                ev = pm.get("event_id")
+                dn = (pm.get("date_only_vn"), pm.get("match_name"))
+                if (ev and ev in seen_match_ids) or (dn in seen_match_dates):
+                    continue
+                if ev: seen_match_ids.add(ev)
+                seen_match_dates.add(dn)
+                all_final_matches.append(pm)
+        elif is_women_soccer:
+            # Giữ lại các trận Flashscore giải nữ nếu lần cào Giai đoạn 2 bị timeout
+            for pm in _prev_cached_list:
+                if str(pm.get("event_id") or "").startswith("fs_"):
+                    ev = pm.get("event_id")
+                    dn = (pm.get("date_only_vn"), pm.get("match_name"))
+                    if (ev and ev in seen_match_ids) or (dn in seen_match_dates):
+                        continue
+                    if ev: seen_match_ids.add(ev)
+                    seen_match_dates.add(dn)
+                    all_final_matches.append(pm)
 
     all_final_matches.sort(key=lambda x: x["match_date_utc"])
     if all_final_matches:
