@@ -381,6 +381,12 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
             for p in players
         ]
 
+        # Trả kết nối DB về pool trước khi cào mạng nhiều phút để Supabase PgBouncer không ngắt SSL giữa chừng
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
         # 1. Gom nhóm câu lạc bộ (tách biệt theo giới tính Nam/Nữ)
         unique_teams = list({(t_name, s_name, g_val) for _, _, t_name, _, s_name, _, g_val in player_data if t_name})
         prefetch_unique_team_schedules(unique_teams)
@@ -433,88 +439,121 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
         with concurrent.futures.ThreadPoolExecutor(max_workers=player_workers) as ex:
             results = list(ex.map(_sync_player, player_data))
 
-        # Ghi nhận kết quả vào cơ sở dữ liệu tối ưu qua Bulk Loading (loại bỏ N+1 query)
-        all_p_ids = [r[0] for r in results]
-        existing_perfs = db.query(MatchPerformance).filter(MatchPerformance.player_id.in_(all_p_ids)).all() if all_p_ids else []
-        perf_map = {(p.player_id, p.match_name): p for p in existing_perfs}
+        # Ghi nhận kết quả vào cơ sở dữ liệu bằng phiên DB mới (tránh lỗi SSL unexpected eof sau khi cào mạng lâu)
+        from backend.core.db.session import SessionLocal, engine
+        from sqlalchemy.exc import OperationalError
 
-        existing_news_all = db.query(PlayerNews).filter(PlayerNews.player_id.in_(all_p_ids)).all() if all_p_ids else []
-        news_by_player = collections.defaultdict(list)
-        for n in existing_news_all:
-            news_by_player[n.player_id].append(n)
+        def _persist_results(write_db: Session):
+            all_p_ids = [r[0] for r in results]
+            cutoff_30d = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=30)
+            existing_perfs = write_db.query(MatchPerformance).filter(
+                MatchPerformance.player_id.in_(all_p_ids),
+                MatchPerformance.match_date >= cutoff_30d
+            ).all() if all_p_ids else []
+            perf_map = {(p.player_id, p.match_name): p for p in existing_perfs}
 
-        for p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries in results:
-            now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-            is_future = bool(m_date and m_date >= now_utc)
-            # Chỉ lưu vào match_performances khi trận đã/đang diễn ra (in/post); không tạo bản ghi nháp rỗng 'pre'
-            if m_name and not is_future and m_state in ("in", "post"):
-                actual_played = stats_info.get("has_played", h_played)
-                m_date_str = (m_date + datetime.timedelta(hours=7)).strftime("%Y-%m-%d") if m_date else None
-                p_rating = stats_info.get("rating")
-                p_stats = stats_info.get("stats_text")
-                p_tags = stats_info.get("tags", [])
+            # Chỉ tải 3 cột nhẹ (player_id, title, source_url) trong 30 ngày gần nhất để lọc trùng siêu nhanh, tránh rớt SSL
+            existing_news_rows = write_db.query(
+                PlayerNews.player_id, PlayerNews.title, PlayerNews.source_url
+            ).filter(
+                PlayerNews.player_id.in_(all_p_ids),
+                PlayerNews.published_at >= cutoff_30d
+            ).all() if all_p_ids else []
+            news_urls_by_player = collections.defaultdict(set)
+            news_titles_by_player = collections.defaultdict(set)
+            from backend.modules.players.services.news_service import normalize_news_title
+            for n_pid, n_title, n_url in existing_news_rows:
+                if n_url:
+                    news_urls_by_player[n_pid].add(n_url)
+                if n_title:
+                    nt_norm = normalize_news_title(n_title)
+                    if nt_norm:
+                        news_titles_by_player[n_pid].add(nt_norm)
 
-                perf = perf_map.get((p_id, m_name))
-                if not perf:
-                    perf = MatchPerformance(
-                        player_id=p_id,
-                        match_name=m_name,
-                        match_date=m_date,
-                        date_str=m_date_str,
-                        match_state=m_state,
-                        match_result=m_res,
-                        has_played=actual_played,
-                        performance_rating=p_rating,
-                        player_stats=p_stats,
-                        impression_tags=", ".join(p_tags),
-                        competition=m_comp
-                    )
-                    db.add(perf)
-                    perf_map[(p_id, m_name)] = perf
-                else:
-                    perf.match_name = m_name
-                    perf.match_date = m_date
-                    perf.date_str = m_date_str
-                    perf.match_state = m_state
-                    perf.match_result = m_res
-                    perf.has_played = actual_played
-                    perf.performance_rating = p_rating
-                    perf.player_stats = p_stats
-                    perf.impression_tags = ", ".join(p_tags)
-                    perf.competition = m_comp
+            for p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries in results:
+                now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                is_future = bool(m_date and m_date >= now_utc)
+                # Chỉ lưu vào match_performances khi trận đã/đang diễn ra (in/post); không tạo bản ghi nháp rỗng 'pre'
+                if m_name and not is_future and m_state in ("in", "post"):
+                    actual_played = stats_info.get("has_played", h_played)
+                    m_date_str = (m_date + datetime.timedelta(hours=7)).strftime("%Y-%m-%d") if m_date else None
+                    p_rating = stats_info.get("rating")
+                    p_stats = stats_info.get("stats_text")
+                    p_tags = stats_info.get("tags", [])
 
-            if news_entries:
-                from backend.modules.players.services.news_service import normalize_news_title
-                existing_news = news_by_player.get(p_id, [])
-                existing_map = {n.source_url: n for n in existing_news}
-                existing_titles = {normalize_news_title(n.title): n for n in existing_news if n.title}
-                for item in news_entries:
-                    norm_t = normalize_news_title(item["title"])
-                    if item["source_url"] in existing_map:
-                        existing_map[item["source_url"]].news_type = item["news_type"]
-                        continue
-                    if norm_t and norm_t in existing_titles:
-                        continue
-                    news_item = PlayerNews(
-                        player_id=p_id,
-                        title=item["title"],
-                        source_url=item["source_url"],
-                        news_type=item["news_type"],
-                        region=item["region"],
-                        published_at=item["published_at"]
-                    )
-                    db.add(news_item)
-                    existing_map[item["source_url"]] = news_item
-                    existing_news.append(news_item)
-                    if norm_t:
-                        existing_titles[norm_t] = news_item
+                    perf = perf_map.get((p_id, m_name))
+                    if not perf:
+                        perf = MatchPerformance(
+                            player_id=p_id,
+                            match_name=m_name,
+                            match_date=m_date,
+                            date_str=m_date_str,
+                            match_state=m_state,
+                            match_result=m_res,
+                            has_played=actual_played,
+                            performance_rating=p_rating,
+                            player_stats=p_stats,
+                            impression_tags=", ".join(p_tags),
+                            competition=m_comp
+                        )
+                        write_db.add(perf)
+                        perf_map[(p_id, m_name)] = perf
+                    else:
+                        perf.match_name = m_name
+                        perf.match_date = m_date
+                        perf.date_str = m_date_str
+                        perf.match_state = m_state
+                        perf.match_result = m_res
+                        perf.has_played = actual_played
+                        perf.performance_rating = p_rating
+                        perf.player_stats = p_stats
+                        perf.impression_tags = ", ".join(p_tags)
+                        perf.competition = m_comp
 
-        db.commit()
-        # Tự động dọn dẹp các bài báo cũ quá 30 ngày để tối ưu kích thước DB và bộ nhớ RAM
-        try:
-            cleanup_expired_news(db, days=30)
-        except Exception:
-            pass
+                if news_entries:
+                    existing_urls = news_urls_by_player[p_id]
+                    existing_titles = news_titles_by_player[p_id]
+                    for item in news_entries:
+                        norm_t = normalize_news_title(item["title"])
+                        if item["source_url"] in existing_urls:
+                            continue
+                        if norm_t and norm_t in existing_titles:
+                            continue
+                        news_item = PlayerNews(
+                            player_id=p_id,
+                            title=item["title"],
+                            source_url=item["source_url"],
+                            news_type=item["news_type"],
+                            region=item["region"],
+                            published_at=item["published_at"]
+                        )
+                        write_db.add(news_item)
+                        existing_urls.add(item["source_url"])
+                        if norm_t:
+                            existing_titles.add(norm_t)
+
+            write_db.commit()
+            # Tự động dọn dẹp các bài báo cũ quá 30 ngày để tối ưu kích thước DB và bộ nhớ RAM
+            try:
+                cleanup_expired_news(write_db, days=30)
+            except Exception:
+                pass
+
+        for _attempt in range(2):
+            fresh_db = SessionLocal()
+            try:
+                _persist_results(fresh_db)
+                break
+            except OperationalError:
+                try:
+                    fresh_db.rollback()
+                except Exception:
+                    pass
+                engine.dispose()
+                if _attempt == 1:
+                    raise
+            finally:
+                fresh_db.close()
 
         try:
             from backend.core.routers.dashboard import invalidate_dashboard_cache
