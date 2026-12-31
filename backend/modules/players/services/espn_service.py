@@ -1547,12 +1547,14 @@ def _fetch_player_upcoming_schedule_30d_impl(
 
     urls = []
     if sport == "soccer":
-        # Phase 1: Chỉ gọi đúng 2 URL nhanh nhất của mùa giải hiện tại để tránh chờ 15-25s/đội
+        # Phase 1: Gọi cả lịch sắp đá (?fixture=true) và lịch đã đá (không ?fixture=true) theo giải chính
+        # để không bị mất trận vừa đá xong khi ESPN trả 403 ở /soccer/all/
         urls = [
             f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/{team_id}/schedule?fixture=true",
             f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/{team_id}/schedule",
         ]
         if league and league != "all":
+            urls.insert(0, f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/teams/{team_id}/schedule")
             urls.insert(0, f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/teams/{team_id}/schedule?fixture=true")
 
         # Phase 2 (include_deep_history=True): Mới truy vấn thêm mùa 2024, 2025, 2026 nếu chưa có trong archive
@@ -1721,6 +1723,54 @@ def _fetch_player_upcoming_schedule_30d_impl(
                         })
         except Exception:
             continue
+
+    # Bổ sung trận hôm nay/hôm qua từ live_scores_map nếu ESPN schedule endpoint bị 403 bỏ sót trận vừa đá xong
+    try:
+        from backend.core.services.live_score_service import get_live_scores_map, find_matching_live_score
+        ls_map = get_live_scores_map()
+        ls_hit = find_matching_live_score(ls_map, team_name)
+        if ls_hit and ls_hit.get("event_id"):
+            ls_ev = str(ls_hit["event_id"])
+            if not any(str(m.get("event_id") or "") == ls_ev for m in matches):
+                ls_date_raw = ls_hit.get("match_date") or ""
+                ls_dt = None
+                if ls_date_raw:
+                    try:
+                        c_d = str(ls_date_raw).replace("Z", "").replace(".000", "")
+                        if c_d.count(":") == 1:
+                            c_d += ":00"
+                        ls_dt = datetime.datetime.strptime(c_d[:19], "%Y-%m-%dT%H:%M:%S")
+                    except Exception:
+                        ls_dt = None
+                if not ls_dt:
+                    ls_dt = now_utc
+                ls_dt_vn = ls_dt + datetime.timedelta(hours=7)
+                ls_diff = (ls_dt - now_utc).total_seconds() / 86400.0
+                ls_opp = ls_hit.get("match_name") or ""
+                if not ls_opp and ls_hit.get("home_team") and ls_hit.get("away_team"):
+                    if is_same_team(team_name, ls_hit["home_team"]):
+                        ls_opp = f"vs {ls_hit['away_team']}"
+                    else:
+                        ls_opp = f"@ {ls_hit['home_team']}"
+                if ls_opp:
+                    ls_state = ls_hit.get("state") or ("post" if ls_diff < -0.1 else "pre")
+                    matches.append({
+                        "match_name": ls_opp,
+                        "raw_match_name": f"{ls_hit.get('home_team', '')} vs {ls_hit.get('away_team', '')}".strip(),
+                        "match_date_utc": ls_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "date_vn": ls_dt_vn.strftime("%d/%m %H:%M"),
+                        "date_full_vn": ls_dt_vn.strftime("%d/%m/%Y %H:%M"),
+                        "date_only_vn": ls_dt_vn.strftime("%Y-%m-%d"),
+                        "competition": get_tournament_tag(team_name, sport, ls_opp, ls_hit.get("competition", "")) or ls_hit.get("competition", ""),
+                        "round_tag": "",
+                        "match_state": ls_state,
+                        "match_result": ls_hit.get("match_result"),
+                        "is_past": (ls_state == "post" or ls_diff < -0.1),
+                        "event_id": ls_ev,
+                        "diff_days": ls_diff,
+                    })
+    except Exception:
+        pass
 
     # Bổ sung lịch giải quốc nội (Frauen-Bundesliga, WE League, WK League...) từ Flashscore cho Bóng đá nữ
     is_women_soccer = (

@@ -431,9 +431,9 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
                     match_name=m_name
                 )
 
-                return (p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries)
+                return (p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries, ev_id)
             except Exception:
-                return (p_id, None, None, "pre", None, False, {}, "", [])
+                return (p_id, None, None, "pre", None, False, {}, "", [], None)
 
         player_workers = min(3, max(1, len(player_data)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=player_workers) as ex:
@@ -470,7 +470,7 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
                     if nt_norm:
                         news_titles_by_player[n_pid].add(nt_norm)
 
-            for p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries in results:
+            for p_id, m_name, m_date, m_state, m_res, h_played, stats_info, m_comp, news_entries, ev_id in results:
                 now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
                 is_future = bool(m_date and m_date >= now_utc)
                 # Chỉ lưu vào match_performances khi trận đã/đang diễn ra (in/post); không tạo bản ghi nháp rỗng 'pre'
@@ -480,6 +480,7 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
                     p_rating = stats_info.get("rating")
                     p_stats = stats_info.get("stats_text")
                     p_tags = stats_info.get("tags", [])
+                    ev_id_str = str(ev_id) if ev_id else None
 
                     perf = perf_map.get((p_id, m_name))
                     if not perf:
@@ -494,7 +495,8 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
                             performance_rating=p_rating,
                             player_stats=p_stats,
                             impression_tags=", ".join(p_tags),
-                            competition=m_comp
+                            competition=m_comp,
+                            event_id=ev_id_str,
                         )
                         write_db.add(perf)
                         perf_map[(p_id, m_name)] = perf
@@ -509,6 +511,8 @@ def execute_batched_sync(db: Session, update_news: bool = True) -> dict:
                         perf.player_stats = p_stats
                         perf.impression_tags = ", ".join(p_tags)
                         perf.competition = m_comp
+                        if ev_id_str and not perf.event_id:
+                            perf.event_id = ev_id_str
 
                 if news_entries:
                     existing_urls = news_urls_by_player[p_id]
