@@ -2028,19 +2028,46 @@ def detect_player_absence_reason(player_name: str, news_titles: list = None, sum
 
 ESPN_SUMMARY_CACHE = {}
 
-def fetch_espn_summary(url: str, event_id: str) -> dict:
+def fetch_espn_summary(url: str, event_id: str, fallback_leagues: list = None) -> dict:
     ev_str = str(event_id)
     if ev_str in ESPN_SUMMARY_CACHE:
         return ESPN_SUMMARY_CACHE[ev_str]
-    try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode())
-        if data and ("boxscore" in data or "rosters" in data):
-            ESPN_SUMMARY_CACHE[ev_str] = data
-        return data or {}
-    except Exception:
-        return {}
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+    }
+    urls_to_try = [url]
+    if "/soccer/all/summary" in url:
+        extra_lgs = list(fallback_leagues or []) + [
+            "eng.1", "eng.2", "esp.1", "ger.1", "ita.1", "fra.1",
+            "ned.1", "por.1", "sco.1", "tur.1",
+            "uefa.champions", "uefa.europa", "uefa.wchampions",
+            "eng.league_cup", "eng.fa", "esp.copa_del_rey", "ned.cup"
+        ]
+        seen_u = {url}
+        for lg in extra_lgs:
+            if not lg or lg == "all":
+                continue
+            cand_u = url.replace("/soccer/all/summary", f"/soccer/{lg}/summary")
+            if cand_u not in seen_u:
+                seen_u.add(cand_u)
+                urls_to_try.append(cand_u)
+
+    for try_u in urls_to_try:
+        for _attempt in range(2):
+            try:
+                req = urllib.request.Request(try_u, headers=headers)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    data = json.loads(resp.read().decode())
+                if data and ("boxscore" in data or "rosters" in data):
+                    ESPN_SUMMARY_CACHE[ev_str] = data
+                    return data
+                break
+            except Exception:
+                if _attempt == 0:
+                    time.sleep(0.25)
+    return {}
 
 CACHE_FILE = os.path.join(os.path.dirname(__file__), "match_stats_cache.json")
 MATCH_STATS_CACHE = {}
@@ -2338,8 +2365,16 @@ def _fetch_player_match_stats_impl(player_name: str, sport_name: str, team_name:
                     if fm_res:
                         return fm_res
 
-                sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={clean_ev_id}"
-                data = fetch_espn_summary(sum_url, clean_ev_id)
+                t_info_sum = get_espn_team_info(team_name, sport_name) if team_name else None
+                pref_lg = (t_info_sum or {}).get("league")
+                if pref_lg and pref_lg != "all":
+                    sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{pref_lg}/summary?event={clean_ev_id}"
+                    data = fetch_espn_summary(sum_url, clean_ev_id)
+                    if not data:
+                        data = fetch_espn_summary(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={clean_ev_id}", clean_ev_id, fallback_leagues=[pref_lg])
+                else:
+                    sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={clean_ev_id}"
+                    data = fetch_espn_summary(sum_url, clean_ev_id)
                 
                 try:
                     comp_hdr = data.get('header', {}).get('competitions', [{}])[0]

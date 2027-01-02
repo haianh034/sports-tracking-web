@@ -1422,7 +1422,8 @@ def _compute_dashboard_data(
                     is_poisoned_nt = bool(ev_id and str(ev_id).startswith("espn_nt_") and not db_perf.has_played and "không đăng ký" in db_tags_low)
                     is_poisoned_ind = bool(ev_id and str(ev_id).startswith(("wtt_", "fs_")) and m.get("match_result") and not db_perf.has_played and not re.search(r'\b(wo|w/o|walkover|cancelled|postponed)\b', str(m.get("match_result") or ""), re.I))
                     is_poisoned_no_lineup = bool(not db_perf.has_played and not db_perf.player_stats and db_tags_low in ("không thi đấu", "không đăng ký thi đấu") and (-7 <= diff_d <= 0 or is_poisoned_nt))
-                    if (is_poisoned_nt or is_poisoned_ind or is_poisoned_no_lineup) and ev_id:
+                    is_poisoned_empty_played = bool(db_perf.has_played and db_perf.performance_rating is None and not db_perf.player_stats and not db_tags_low and -7 <= diff_d <= 0)
+                    if (is_poisoned_nt or is_poisoned_ind or is_poisoned_no_lineup or is_poisoned_empty_played) and ev_id:
                         try:
                             healed = fetch_player_match_stats(
                                 p.name, sport_name, match_team, event_id=ev_id, match_state="post", news_titles=p_news_titles,
