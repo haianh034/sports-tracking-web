@@ -145,29 +145,59 @@ class NationalTeamNews(Base):
     team = relationship("NationalTeam", back_populates="news")
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
+    from sqlalchemy import inspect
+    insp = inspect(engine)
+    existing_tables = set(insp.get_table_names())
+    required_tables = set(Base.metadata.tables.keys())
+    if not required_tables.issubset(existing_tables):
+        Base.metadata.create_all(bind=engine)
+        insp = inspect(engine)
+        existing_tables = set(insp.get_table_names())
+
+    is_pg = engine.dialect.name == "postgresql"
+
+    def _safe_ddl(conn, sql_str: str):
+        try:
+            if is_pg:
+                conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            conn.execute(text(sql_str))
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
     with engine.connect() as conn:
-        try:
-            # Create indexes if not exist
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_players_sport_id ON players(sport_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_players_country_id ON players(country_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_players_club_id ON players(club_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_matches_player_id ON match_performances(player_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_news_player_id ON player_news(player_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_national_teams_sport ON national_teams(sport_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_national_teams_country ON national_teams(country_id)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_national_news_team_id ON national_team_news(team_id)"))
-            conn.commit()
-        except Exception:
-            pass
-        # Add gender columns if not present
-        try:
-            conn.execute(text("ALTER TABLE players ADD COLUMN gender VARCHAR(20) DEFAULT 'Men'"))
-            conn.commit()
-        except Exception:
-            pass
-        try:
-            conn.execute(text("ALTER TABLE clubs ADD COLUMN gender VARCHAR(20) DEFAULT 'Men'"))
-            conn.commit()
-        except Exception:
-            pass
+        # Chỉ chạy ALTER TABLE nếu cột 'gender' thực sự chưa tồn tại (tránh ACCESS EXCLUSIVE lock treo startup trên PostgreSQL)
+        if "players" in existing_tables:
+            p_cols = {c["name"] for c in insp.get_columns("players")}
+            if "gender" not in p_cols:
+                _safe_ddl(conn, "ALTER TABLE players ADD COLUMN gender VARCHAR(20) DEFAULT 'Men'")
+        if "clubs" in existing_tables:
+            c_cols = {c["name"] for c in insp.get_columns("clubs")}
+            if "gender" not in c_cols:
+                _safe_ddl(conn, "ALTER TABLE clubs ADD COLUMN gender VARCHAR(20) DEFAULT 'Men'")
+
+        # Chỉ tạo index nếu chưa có trong metadata để không chiếm SHARE lock lúc khởi động
+        idx_defs = [
+            ("players", "idx_players_sport_id", "CREATE INDEX IF NOT EXISTS idx_players_sport_id ON players(sport_id)"),
+            ("players", "idx_players_country_id", "CREATE INDEX IF NOT EXISTS idx_players_country_id ON players(country_id)"),
+            ("players", "idx_players_club_id", "CREATE INDEX IF NOT EXISTS idx_players_club_id ON players(club_id)"),
+            ("match_performances", "idx_matches_player_id", "CREATE INDEX IF NOT EXISTS idx_matches_player_id ON match_performances(player_id)"),
+            ("player_news", "idx_news_player_id", "CREATE INDEX IF NOT EXISTS idx_news_player_id ON player_news(player_id)"),
+            ("national_teams", "idx_national_teams_sport", "CREATE INDEX IF NOT EXISTS idx_national_teams_sport ON national_teams(sport_id)"),
+            ("national_teams", "idx_national_teams_country", "CREATE INDEX IF NOT EXISTS idx_national_teams_country ON national_teams(country_id)"),
+            ("national_team_news", "idx_national_news_team_id", "CREATE INDEX IF NOT EXISTS idx_national_news_team_id ON national_team_news(team_id)"),
+        ]
+        existing_idx_by_tbl = {}
+        for tbl, idx_name, ddl in idx_defs:
+            if tbl not in existing_tables:
+                continue
+            if tbl not in existing_idx_by_tbl:
+                try:
+                    existing_idx_by_tbl[tbl] = {ix["name"] for ix in insp.get_indexes(tbl)}
+                except Exception:
+                    existing_idx_by_tbl[tbl] = set()
+            if idx_name not in existing_idx_by_tbl[tbl]:
+                _safe_ddl(conn, ddl)
