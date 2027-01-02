@@ -2029,6 +2029,7 @@ def detect_player_absence_reason(player_name: str, news_titles: list = None, sum
 ESPN_SUMMARY_CACHE = {}
 
 def fetch_espn_summary(url: str, event_id: str, fallback_leagues: list = None) -> dict:
+    import time
     ev_str = str(event_id)
     if ev_str in ESPN_SUMMARY_CACHE:
         return ESPN_SUMMARY_CACHE[ev_str]
@@ -2054,12 +2055,28 @@ def fetch_espn_summary(url: str, event_id: str, fallback_leagues: list = None) -
                 seen_u.add(cand_u)
                 urls_to_try.append(cand_u)
 
+    try:
+        import httpx
+    except ImportError:
+        httpx = None
+
     for try_u in urls_to_try:
         for _attempt in range(2):
             try:
-                req = urllib.request.Request(try_u, headers=headers)
-                with urllib.request.urlopen(req, timeout=6) as resp:
-                    data = json.loads(resp.read().decode())
+                data = None
+                if httpx is not None:
+                    r = httpx.get(try_u, headers=headers, timeout=8)
+                    if r.status_code == 200:
+                        data = r.json()
+                    elif r.status_code == 403:
+                        if _attempt == 0:
+                            time.sleep(0.25)
+                            continue
+                        break
+                else:
+                    req = urllib.request.Request(try_u, headers=headers)
+                    with urllib.request.urlopen(req, timeout=6) as resp:
+                        data = json.loads(resp.read().decode())
                 if data and ("boxscore" in data or "rosters" in data):
                     ESPN_SUMMARY_CACHE[ev_str] = data
                     return data
